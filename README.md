@@ -1,10 +1,10 @@
 # DAV Core
 
-## 简介
-
 ![License](https://img.shields.io/badge/License-MIT-dark_green)
 
-[DAV Server](https://github.com/Zhoucheng133/DAV-Server)的核心组件，由go语言编写
+## 简介
+
+这是[DAV Server](https://github.com/Zhoucheng133/DAV-Server)的核心组件，由go语言编写，你也可以单独使用它
 
 > [!WARNING]
 > 如果你要在macOS上使用，在运行前先执行`chmod +x <可执行文件位置>`
@@ -38,6 +38,8 @@
 1. 你需要先克隆或者下载本仓库
 2. 生成动态库
    ```bash
-   go build -buildmode=c-shared -o server.dll .    # 生成Windows动态库
-   go build -buildmode=c-shared -o server.dylib .  # 生成macOS动态库
+   #  macOS
+   go build -buildmode=c-shared -ldflags="-s -w" -o build/server.dylib
+   # Windows
+   go build -buildmode=c-shared -ldflags="-s -w" -o build/server.dll
    ```
