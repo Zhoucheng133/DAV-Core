@@ -2,44 +2,73 @@
 
 ![License](https://img.shields.io/badge/License-MIT-dark_green)
 
-## 简介
-
-这是[DAV Server](https://github.com/Zhoucheng133/DAV-Server)的核心组件，由go语言编写，你也可以单独使用它
+This is the core component of [DAV Server](https://github.com/Zhoucheng133/DAV-Server), written in Go. It can also be used standalone.
 
 > [!WARNING]
-> 如果你要在macOS上使用，在运行前先执行`chmod +x <可执行文件位置>`
+> On macOS, run `chmod +x <executable>` before launching it.
 
-## 属性
+## Executable
 
-`-port` [必须]，服务端口  
-`-path` [必须]，分享路径  
-`-u` [如果没有-p属性可以省略]，需要登录的用户名  
-`-p` [如果没有-u属性可以省略]，需要登录的密码
+```bash
+./server -p <port> -d <dir> [-u <username:password[:readonly]>]...
+```
 
+| Option | Description |
+| --- | --- |
+| `-p`, `--port` | Required. Port to listen on. Checked for availability before starting. |
+| `-d`, `--dir` | Required. Directory to share over WebDAV. |
+| `-u`, `--user` | Optional, repeatable. User entry in the form `username:password[:readonly]`. Add `:readonly` to deny write operations. Omit all `-u` options to disable authentication. |
 
-## 构建
+Example:
 
-### 准备
+```bash
+./server -p 8080 \
+-d /Users/demo/documents \
+-u root:123456 \
+-u Andy:123456:readonly
+```
 
-你需要在你的设备上安装配置好这些东西：
-- go
+`root` has full read/write access, while `Andy` can only read. If the port is already in use, the server refuses to start and prints an error. All feedback is in English.
 
-### 生成二进制文件
+## Dynamic Library
 
-1. 你需要先克隆或者下载本仓库
-2. 生成二进制文件
-   ```bash
-   go run . #运行程序
-   go build #打包
-   ```
+```c
+void StartServer(char *port, char *path, char *users);
+void StopServer(void);
+```
 
-### 生成动态库供[DAV Server](https://github.com/Zhoucheng133/DAV-Server)使用或二次开发
+`users` must be a JSON array of user objects (even for a single user). The `readonly` field is optional and defaults to `false`. Pass `NULL`, an empty string, or `"[]"` to disable authentication.
 
-1. 你需要先克隆或者下载本仓库
-2. 生成动态库
-   ```bash
-   #  macOS
-   go build -buildmode=c-shared -ldflags="-s -w" -o build/server.dylib
-   # Windows
-   go build -buildmode=c-shared -ldflags="-s -w" -o build/server.dll
-   ```
+```json
+[
+  {
+    "name": "root",
+    "password": "123456"
+  },
+  {
+    "name": "Andy",
+    "password": "123456",
+    "readonly": true
+  }
+]
+```
+
+`StartServer` stops any previously running server before starting a new one, and checks whether the port is occupied. Errors are printed to stderr in English.
+
+## Build
+
+Requires Go.
+
+```bash
+go run . -p 8080 -d /path/to/share
+go build -o server   # build executable
+```
+
+Build the shared library for [DAV Server](https://github.com/Zhoucheng133/DAV-Server) or other consumers:
+
+```bash
+# macOS
+go build -buildmode=c-shared -ldflags="-s -w" -o build/server.dylib
+# Windows
+go build -buildmode=c-shared -ldflags="-s -w" -o build/server.dll
+```

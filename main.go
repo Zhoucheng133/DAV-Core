@@ -1,129 +1,63 @@
 package main
 
-import "C"
 import (
-	"context"
 	"flag"
 	"fmt"
-	"net/http"
 	"os"
-	"sync"
-	"time"
-
-	"golang.org/x/net/webdav"
 )
 
-var (
-	serverInstance *http.Server
-	serverLock     sync.Mutex
-)
+type userFlags []User
 
-//export StartServer
-func StartServer(port *C.char, path *C.char, username *C.char, password *C.char) {
-	StopServer()
-	serverLock.Lock()
-	defer serverLock.Unlock()
-
-	serverInstance = &http.Server{
-		Addr: ":" + C.GoString(port),
-	}
-
-	handler := &webdav.Handler{
-		FileSystem: webdav.Dir(C.GoString(path)),
-		LockSystem: webdav.NewMemLS(),
-	}
-
-	if C.GoString(username) != "" || C.GoString(password) != "" {
-		serverInstance.Handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			u, p, ok := req.BasicAuth()
-			if !ok {
-				w.Header().Set("WWW-Authenticate", `Basic realm="Restricted"`)
-				w.WriteHeader(http.StatusUnauthorized)
-				return
-			}
-			if u != C.GoString(username) || p != C.GoString(password) {
-				http.Error(w, "WebDAV: need authorized!", http.StatusUnauthorized)
-				return
-			}
-			handler.ServeHTTP(w, req)
-		})
-	} else {
-		serverInstance.Handler = handler
-	}
-
-	go func() {
-		if err := serverInstance.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			fmt.Printf("Server error: %v\n", err)
-		}
-	}()
-
-	time.Sleep(100 * time.Millisecond)
+func (u *userFlags) String() string {
+	return fmt.Sprintf("%v", []User(*u))
 }
 
-//export StopServer
-func StopServer() {
-	serverLock.Lock()
-	defer serverLock.Unlock()
-
-	if serverInstance != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-
-		if err := serverInstance.Shutdown(ctx); err != nil {
-			fmt.Printf("Server shutdown error: %v\n", err)
-		}
-		serverInstance = nil
+func (u *userFlags) Set(value string) error {
+	parsed, err := parseUserSpec(value)
+	if err != nil {
+		return err
 	}
+	*u = append(*u, parsed)
+	return nil
 }
 
 func main() {
-	port := flag.String("port", "", "端口号")
-	path := flag.String("path", "", "路径")
-	username := flag.String("u", "", "用户名")
-	password := flag.String("p", "", "密码")
+	var (
+		port  string
+		dir   string
+		users userFlags
+	)
+
+	flag.StringVar(&port, "p", "", "port to listen on")
+	flag.StringVar(&port, "port", "", "port to listen on")
+	flag.StringVar(&dir, "d", "", "directory to share")
+	flag.StringVar(&dir, "dir", "", "directory to share")
+	flag.Var(&users, "u", "user in the form username:password[:readonly] (repeatable)")
+	flag.Var(&users, "user", "user in the form username:password[:readonly] (repeatable)")
+
+	flag.Usage = func() {
+		fmt.Fprintf(flag.CommandLine.Output(), "Usage: %s -p <port> -d <dir> [-u <username:password[:readonly]>]...\n", os.Args[0])
+		fmt.Fprintln(flag.CommandLine.Output(), "\nOptions:")
+		flag.PrintDefaults()
+		fmt.Fprintln(flag.CommandLine.Output(), "\nExample:")
+		fmt.Fprintln(flag.CommandLine.Output(), "  server -p 8080 -d /Users/demo/documents -u root:123456 -u Andy:123456:readonly")
+	}
 
 	flag.Parse()
 
-	if *port == "" {
-		fmt.Println("缺少参数: -port，用于指定服务运行端口")
+	if port == "" {
+		fmt.Fprintln(os.Stderr, "Error: -p/--port is required")
 		os.Exit(1)
-	} else if *path == "" {
-		fmt.Println("缺少参数: -path，用于指定分享路径")
-		os.Exit(1)
-	} else if *username != "" && *password == "" {
-		fmt.Println("缺少参数: -p，用于指定分享的密码")
-		os.Exit(1)
-	} else if *username == "" && *password != "" {
-		fmt.Println("缺少参数: -u，用于指定分享的用户名")
+	}
+	if dir == "" {
+		fmt.Fprintln(os.Stderr, "Error: -d/--dir is required")
 		os.Exit(1)
 	}
 
-	if len(*username) != 0 && len(*password) != 0 {
-
-		fs := &webdav.Handler{
-			FileSystem: webdav.Dir(*path),
-			LockSystem: webdav.NewMemLS(),
-		}
-
-		http.HandleFunc("/", func(w http.ResponseWriter, req *http.Request) {
-			u, p, ok := req.BasicAuth()
-			if !ok {
-				w.Header().Set("WWW-Authenticate", `Basic realm="Restricted"`)
-				w.WriteHeader(http.StatusUnauthorized)
-				return
-			}
-			if u != *username || p != *password {
-				http.Error(w, "WebDAV: need authorized!", http.StatusUnauthorized)
-				return
-			}
-			fs.ServeHTTP(w, req)
-		})
-
-		http.ListenAndServe(fmt.Sprint(":", *port), nil)
-	} else {
-		http.ListenAndServe(fmt.Sprint(":", *port), &webdav.Handler{
-			FileSystem: webdav.Dir(*path),
-			LockSystem: webdav.NewMemLS(),
-		})
+	cfg := Config{Port: port, Dir: dir, Users: users}
+	if err := Serve(cfg); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
 	}
+	fmt.Println("\nServer stopped")
 }
