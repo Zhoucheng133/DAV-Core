@@ -27,9 +27,10 @@ type User struct {
 
 // Config holds the settings used to start a WebDAV server.
 type Config struct {
-	Port  string
-	Dir   string
-	Users []User
+	Port     string
+	Dir      string
+	Users    []User
+	ReadOnly bool // Applies to every client, even without authentication.
 }
 
 var (
@@ -37,8 +38,7 @@ var (
 	serverLock     sync.Mutex
 )
 
-// 运行前检查，返回一个http。Server实例
-// 注意二进制和动态库启动前都调用
+// Both entry points validate the configuration and bind before reporting success.
 func prepare(cfg Config) (*http.Server, net.Listener, error) {
 	if err := validateConfig(cfg); err != nil {
 		return nil, nil, err
@@ -68,6 +68,9 @@ func prepare(cfg Config) (*http.Server, net.Listener, error) {
 	auth := "no authentication required"
 	if len(cfg.Users) > 0 {
 		auth = fmt.Sprintf("%d user(s)", len(cfg.Users))
+	}
+	if cfg.ReadOnly {
+		auth += ", read-only"
 	}
 	fmt.Printf("Server started on port %s, sharing %s (%s)\n", cfg.Port, cfg.Dir, auth)
 
@@ -118,6 +121,10 @@ func stopLocked() error {
 	defer cancel()
 
 	err := serverInstance.Shutdown(ctx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		// Do not leave old writable connections active after a mode change.
+		err = serverInstance.Close()
+	}
 	serverInstance = nil
 	return err
 }
@@ -151,21 +158,13 @@ func validateUsers(users []User) error {
 	return nil
 }
 
-// 检查一下端口是否被占用
 func listenPort(port string) (net.Listener, error) {
-	listener, err := net.Listen("tcp", ":"+port)
-	if err != nil {
-		if isAddrInUse(err) {
-			return nil, fmt.Errorf("port %s is already in use", port)
-		}
-		return nil, fmt.Errorf("cannot listen on port %s: %w", port, err)
-	}
-
+	// Check loopback first. On some systems a wildcard listener would
+	// otherwise make these probes collide with our own server.
 	for _, host := range []string{"127.0.0.1", "::1"} {
 		probe, err := net.Listen("tcp", net.JoinHostPort(host, port))
 		if err != nil {
 			if isAddrInUse(err) {
-				listener.Close()
 				return nil, fmt.Errorf("port %s is already in use", port)
 			}
 			continue
@@ -173,6 +172,13 @@ func listenPort(port string) (net.Listener, error) {
 		probe.Close()
 	}
 
+	listener, err := net.Listen("tcp", ":"+port)
+	if err != nil {
+		if isAddrInUse(err) {
+			return nil, fmt.Errorf("port %s is already in use", port)
+		}
+		return nil, fmt.Errorf("cannot listen on port %s: %w", port, err)
+	}
 	return listener, nil
 }
 
@@ -195,39 +201,40 @@ func newHandler(cfg Config) (http.Handler, error) {
 		LockSystem: webdav.NewMemLS(),
 	}
 
-	if len(cfg.Users) == 0 {
-		return dav, nil
-	}
-
 	users := make(map[string]User, len(cfg.Users))
 	for _, u := range cfg.Users {
 		users[u.Name] = u
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		name, password, ok := r.BasicAuth()
-		u, exists := users[name]
-		if !ok || !exists || subtle.ConstantTimeCompare([]byte(password), []byte(u.Password)) != 1 {
-			w.Header().Set("WWW-Authenticate", `Basic realm="WebDAV"`)
-			http.Error(w, "Unauthorized", http.StatusUnauthorized)
-			return
+		readOnly := cfg.ReadOnly
+		if len(users) > 0 {
+			name, password, ok := r.BasicAuth()
+			u, exists := users[name]
+			if !ok || !exists || subtle.ConstantTimeCompare([]byte(password), []byte(u.Password)) != 1 {
+				w.Header().Set("WWW-Authenticate", `Basic realm="WebDAV"`)
+				http.Error(w, "Unauthorized", http.StatusUnauthorized)
+				return
+			}
+			readOnly = readOnly || u.ReadOnly
 		}
-		if u.ReadOnly && isWriteMethod(r.Method) {
-			http.Error(w, "Forbidden: read-only users cannot modify resources", http.StatusForbidden)
-			return
+		if readOnly {
+			switch r.Method {
+			case http.MethodGet, http.MethodHead, "PROPFIND":
+				// Delegate reads to the standard WebDAV handler.
+			case http.MethodOptions:
+				// The default handler advertises write methods and locking.
+				w.Header().Set("Allow", "OPTIONS, GET, HEAD, PROPFIND")
+				w.Header().Set("DAV", "1")
+				w.Header().Set("MS-Author-Via", "DAV")
+				return
+			default:
+				http.Error(w, "Forbidden: read-only access", http.StatusForbidden)
+				return
+			}
 		}
 		dav.ServeHTTP(w, r)
 	}), nil
-}
-
-func isWriteMethod(method string) bool {
-	switch method {
-	case http.MethodPut, http.MethodPost, http.MethodDelete,
-		"MKCOL", "COPY", "MOVE", "PROPPATCH", "LOCK", "UNLOCK":
-		return true
-	default:
-		return false
-	}
 }
 
 // 解析命令行执行时的用户

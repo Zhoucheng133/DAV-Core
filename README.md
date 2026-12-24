@@ -10,16 +10,25 @@ This is the core component of [DAV Server](https://github.com/Zhoucheng133/DAV-S
 ## Executable
 
 ```bash
-./server -p <port> -d <dir> [-u <username:password[:readonly]>]...
+./server -p <port> -d <dir> [--readonly] [-u <username:password[:readonly]>]...
 ```
 
 | Option | Description |
 | --- | --- |
 | `-p`, `--port` | Required. Port to listen on. Checked for availability before starting. |
 | `-d`, `--dir` | Required. Directory to share over WebDAV. |
+| `-r`, `--readonly` | Make the entire share read-only, with or without accounts. |
 | `-u`, `--user` | Optional, repeatable. User entry in the form `username:password[:readonly]`. Add `:readonly` to deny write operations. Omit all `-u` options to disable authentication. |
 
-Example:
+For anonymous read-only access, omit all accounts and pass `--readonly`.
+
+```bash
+./server -p 8080 -d /Users/demo/documents --readonly
+```
+
+Read-only clients may use `OPTIONS`, `PROPFIND`, `GET`, and `HEAD`. Other methods receive HTTP 403. Without accounts or `--readonly`, anonymous clients can still write.
+
+For different permissions per account, use the following command.
 
 ```bash
 ./server -p 8080 \
@@ -34,6 +43,8 @@ Example:
 
 ```c
 void StartServer(char *port, char *path, char *users);
+char *StartServerWithOptions(char *port, char *path, char *users, int readOnly);
+void FreeServerError(char *message);
 void StopServer(void);
 ```
 
@@ -53,7 +64,17 @@ void StopServer(void);
 ]
 ```
 
-`StartServer` stops any previously running server before starting a new one, and checks whether the port is occupied. Errors are printed to stderr in English.
+`StartServerWithOptions` returns `NULL` after binding the listener or an allocated UTF-8 error string. Release the string with `FreeServerError`. A nonzero `readOnly` restricts everyone, including authenticated writers. Zero preserves each account's permissions. For example, to share without a password and prevent modifications, use
+
+```c
+char *error = StartServerWithOptions("8080", "/Users/demo/documents", "[]", 1);
+if (error) {
+    fprintf(stderr, "%s\n", error);
+    FreeServerError(error);
+}
+```
+
+Both functions replace any running server before binding the new listener. The original `StartServer` entry point uses `readOnly = 0` and prints errors to stderr.
 
 ## Build
 
